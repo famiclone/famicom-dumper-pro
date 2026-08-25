@@ -106,6 +106,39 @@ fn finalize_game(dumper: &mut Dumper, det: &mut Detection) {
     if let Some(g) = identify_prelim(dumper) {
         apply_game_info(det, &g);
         det.game = Some(g);
+        return;
+    }
+
+    // Never name by profile for NROM: 32K/8K is also the fallback for unknown/bad
+    // carts, which previously always became "Super Mario Bros".
+    // Profile hints only after a positive mapper probe (High confidence).
+    if det.mapper == 0 || det.confidence != Confidence::High {
+        return;
+    }
+
+    match gamedb::lookup_profile(
+        det.mapper,
+        det.prg_size,
+        det.chr_size,
+        det.chr_ram_size,
+        det.battery,
+    ) {
+        gamedb::ProfileMatch::Exact(g) => {
+            det.notes.push(format!(
+                "unique hardware profile → {} ({})",
+                g.name, g.region
+            ));
+            det.game = Some(g);
+        }
+        gamedb::ProfileMatch::Ambiguous(list) => {
+            let names: Vec<String> = list
+                .iter()
+                .map(|g| format!("{} ({})", g.name, g.region))
+                .collect();
+            det.notes
+                .push(format!("possible games: {}", names.join(", ")));
+        }
+        gamedb::ProfileMatch::None => {}
     }
 }
 
@@ -154,21 +187,28 @@ fn probe_chr_ram(d: &mut Dumper) -> Result<bool> {
 
 fn probe_mmc3(d: &mut Dumper, chr_ram: bool) -> Result<Option<Detection>> {
     d.reset()?;
-    let fixed_before = d.read_cpu_raw(0xE000, 0x100)?;
-    let win0 = d.read_cpu_raw(0x8000, 0x100)?;
+    let fixed_before = d.read_cpu(0xE000, 0x100)?;
+    let win0 = d.read_cpu(0x8000, 0x100)?;
 
     d.write_cpu(0x8000, &[6])?;
     d.write_cpu(0x8001, &[0])?;
-    let b0 = d.read_cpu_raw(0x8000, 0x100)?;
+    let b0 = d.read_cpu(0x8000, 0x100)?;
     d.write_cpu(0x8000, &[6])?;
     d.write_cpu(0x8001, &[1])?;
-    let b1 = d.read_cpu_raw(0x8000, 0x100)?;
-    let fixed_after = d.read_cpu_raw(0xE000, 0x100)?;
+    let b1 = d.read_cpu(0x8000, 0x100)?;
+    let fixed_after = d.read_cpu(0xE000, 0x100)?;
 
+    // Must actually switch $8000, keep $E000 fixed, and restore bank 0.
     if b0 == b1 || fixed_before != fixed_after {
         return Ok(None);
     }
     if b0 == win0 && b1 == win0 {
+        return Ok(None);
+    }
+    d.write_cpu(0x8000, &[6])?;
+    d.write_cpu(0x8001, &[0])?;
+    let b0_again = d.read_cpu(0x8000, 0x100)?;
+    if b0_again != b0 {
         return Ok(None);
     }
 
@@ -199,12 +239,12 @@ fn probe_mmc3(d: &mut Dumper, chr_ram: bool) -> Result<Option<Detection>> {
 fn estimate_mmc3_prg_size(d: &mut Dumper) -> Result<usize> {
     d.write_cpu(0x8000, &[6])?;
     d.write_cpu(0x8001, &[0])?;
-    let bank0 = d.read_cpu_raw(0x8000, 0x200)?;
+    let bank0 = d.read_cpu(0x8000, 0x200)?;
     let mut count = 1usize;
     for bank in 1..=64u8 {
         d.write_cpu(0x8000, &[6])?;
         d.write_cpu(0x8001, &[bank])?;
-        let data = d.read_cpu_raw(0x8000, 0x200)?;
+        let data = d.read_cpu(0x8000, 0x200)?;
         if data == bank0 {
             count = bank as usize;
             break;
@@ -235,29 +275,49 @@ fn estimate_mmc3_chr_size(d: &mut Dumper) -> Result<usize> {
 }
 
 fn probe_mmc1(d: &mut Dumper, chr_ram: bool) -> Result<Option<Detection>> {
+    // MMC1 16K mode: $8000 switchable, $C000 fixed to last bank.
+    // NROM has no banking — noisy raw reads previously looked like false switches.
     d.reset()?;
-    d.write_cpu(0x8000, &[0x80])?;
-    mmc1_write(d, 0x8000, 0b01100)?;
-    let before = d.read_cpu_raw(0x8000, 0x100)?;
+    d.write_cpu(0x8000, &[0x80])?; // reset shift register
+    mmc1_write(d, 0x8000, 0b01100)?; // 16K PRG @ $8000, fix last @ $C000
+
+    let fixed_before = d.read_cpu(0xC000, 0x100)?;
     mmc1_write(d, 0xE000, 0)?;
-    let b0 = d.read_cpu_raw(0x8000, 0x100)?;
+    let b0 = d.read_cpu(0x8000, 0x100)?;
+    let fixed0 = d.read_cpu(0xC000, 0x100)?;
     mmc1_write(d, 0xE000, 1)?;
-    let b1 = d.read_cpu_raw(0x8000, 0x100)?;
-    if b0 == b1 || (b0 == before && b1 == before) {
+    let b1 = d.read_cpu(0x8000, 0x100)?;
+    let fixed1 = d.read_cpu(0xC000, 0x100)?;
+
+    if b0 == b1 {
+        return Ok(None);
+    }
+    // Fixed bank must stay put; otherwise this is bus noise / not MMC1.
+    if fixed_before != fixed0 || fixed0 != fixed1 {
+        return Ok(None);
+    }
+    // Round-trip: bank 0 again must restore $8000.
+    mmc1_write(d, 0xE000, 0)?;
+    let b0_again = d.read_cpu(0x8000, 0x100)?;
+    if b0_again != b0 {
         return Ok(None);
     }
 
     mmc1_write(d, 0xE000, 0)?;
-    let bank0 = d.read_cpu_raw(0x8000, 0x200)?;
+    let bank0 = d.read_cpu(0x8000, 0x200)?;
     let mut banks = 1usize;
     for bank in 1..=32u8 {
         mmc1_write(d, 0xE000, bank)?;
-        let data = d.read_cpu_raw(0x8000, 0x200)?;
+        let data = d.read_cpu(0x8000, 0x200)?;
         if data == bank0 {
             banks = bank as usize;
             break;
         }
         banks = bank as usize + 1;
+    }
+    // Real MMC1 has at least 2 distinct 16K banks if switch worked above.
+    if banks < 2 {
+        return Ok(None);
     }
     let prg_size = (banks * 0x4000).min(512 * 1024);
 
@@ -282,7 +342,10 @@ fn probe_mmc1(d: &mut Dumper, chr_ram: bool) -> Result<Option<Detection>> {
         chr_ram_size,
         battery: probe_prg_ram(d).unwrap_or(false),
         confidence: Confidence::High,
-        notes: vec![format!("MMC1: PRG switches at $8000; ~{}KB", prg_size / 1024)],
+        notes: vec![format!(
+            "MMC1: $8000 switches, $C000 fixed; PRG ~{}KB",
+            prg_size / 1024
+        )],
         game: None,
     }))
 }
@@ -294,28 +357,33 @@ fn mmc1_write(d: &mut Dumper, address: u16, value: u8) -> Result<()> {
 
 fn probe_uxrom(d: &mut Dumper, chr_ram: bool) -> Result<Option<Detection>> {
     d.reset()?;
-    let last = d.read_cpu_raw(0xC000, 0x100)?;
-    let before = d.read_cpu_raw(0x8000, 0x100)?;
+    let last = d.read_cpu(0xC000, 0x100)?;
+    let before = d.read_cpu(0x8000, 0x100)?;
     if let Some(i) = last.iter().position(|&b| b == 1) {
         d.write_cpu(0xC000 + i as u16, &[1])?;
     } else {
         d.write_cpu(0xC000, &[1])?;
     }
-    let after = d.read_cpu_raw(0x8000, 0x100)?;
+    let after = d.read_cpu(0x8000, 0x100)?;
     if after == before {
         return Ok(None);
     }
-    let last2 = d.read_cpu_raw(0xC000, 0x100)?;
+    let last2 = d.read_cpu(0xC000, 0x100)?;
     if last2 != last {
         return Ok(None);
     }
-
+    // Restore bank 0 and require round-trip.
     if let Some(i) = last.iter().position(|&b| b == 0) {
         d.write_cpu(0xC000 + i as u16, &[0])?;
     } else {
         d.write_cpu(0xC000, &[0])?;
     }
-    let bank0 = d.read_cpu_raw(0x8000, 0x200)?;
+    let restored = d.read_cpu(0x8000, 0x100)?;
+    if restored != before {
+        return Ok(None);
+    }
+
+    let bank0 = d.read_cpu(0x8000, 0x200)?;
     let mut banks = 2usize;
     for bank in 1..=15u8 {
         if let Some(i) = last.iter().position(|&b| b == bank) {
@@ -323,7 +391,7 @@ fn probe_uxrom(d: &mut Dumper, chr_ram: bool) -> Result<Option<Detection>> {
         } else {
             d.write_cpu(0xC000, &[bank])?;
         }
-        let data = d.read_cpu_raw(0x8000, 0x200)?;
+        let data = d.read_cpu(0x8000, 0x200)?;
         if data == bank0 {
             banks = bank as usize + 1;
             break;
@@ -373,18 +441,24 @@ fn probe_cnrom(d: &mut Dumper) -> Result<Option<Detection>> {
 
 fn probe_axrom(d: &mut Dumper, chr_ram: bool) -> Result<Option<Detection>> {
     d.reset()?;
-    let before = d.read_cpu_raw(0x8000, 0x100)?;
+    let before = d.read_cpu(0x8000, 0x100)?;
     d.write_cpu(0x8000, &[1])?;
-    let after = d.read_cpu_raw(0x8000, 0x100)?;
+    let after = d.read_cpu(0x8000, 0x100)?;
     if after == before {
         return Ok(None);
     }
-    let low = d.read_cpu_raw(0x8000, 0x100)?;
-    let high = d.read_cpu_raw(0xC000, 0x100)?;
+    let low = d.read_cpu(0x8000, 0x100)?;
+    let high = d.read_cpu(0xC000, 0x100)?;
     d.write_cpu(0x8000, &[0])?;
-    let low0 = d.read_cpu_raw(0x8000, 0x100)?;
-    let high0 = d.read_cpu_raw(0xC000, 0x100)?;
+    let low0 = d.read_cpu(0x8000, 0x100)?;
+    let high0 = d.read_cpu(0xC000, 0x100)?;
     if low == low0 || high == high0 {
+        return Ok(None);
+    }
+    // Round-trip bank 1 again.
+    d.write_cpu(0x8000, &[1])?;
+    let low1 = d.read_cpu(0x8000, 0x100)?;
+    if low1 != low {
         return Ok(None);
     }
     Ok(Some(Detection {
@@ -401,10 +475,10 @@ fn probe_axrom(d: &mut Dumper, chr_ram: bool) -> Result<Option<Detection>> {
 }
 
 fn estimate_nrom_prg_size(d: &mut Dumper) -> Result<usize> {
-    let low = d.read_cpu_raw(0x8000, 0x100)?;
-    let high = d.read_cpu_raw(0xC000, 0x100)?;
-    let a = d.read_cpu_raw(0x8000, 0x200)?;
-    let b = d.read_cpu_raw(0x9000, 0x200)?;
+    let low = d.read_cpu(0x8000, 0x100)?;
+    let high = d.read_cpu(0xC000, 0x100)?;
+    let a = d.read_cpu(0x8000, 0x200)?;
+    let b = d.read_cpu(0x9000, 0x200)?;
     if a == b {
         bail!("PRG A12/A13 look stuck. Clean contacts and reseat the cart before dumping.");
     }
@@ -451,31 +525,7 @@ fn crc32_concat(parts: &[&[u8]]) -> u32 {
 }
 
 pub fn print_detection(det: &Detection) {
-    println!("=== Autodetect ===");
-    if let Some(g) = &det.game {
-        println!("Game:     {} ({})", g.name, g.region);
-    } else {
-        println!("Game:     (unknown — dumping by mapper heuristics)");
-    }
-    println!(
-        "Mapper:   #{} ({})  confidence={}",
-        det.mapper, det.mapper_name, det.confidence
-    );
-    println!("PRG:      {}KB", det.prg_size / 1024);
-    if det.chr_size == 0 {
-        println!(
-            "CHR:      RAM{}",
-            if det.chr_ram_size > 0 {
-                format!(" {}KB", det.chr_ram_size as usize / 1024)
-            } else {
-                String::new()
-            }
-        );
-    } else {
-        println!("CHR:      {}KB ROM", det.chr_size / 1024);
-    }
-    println!("Battery:  {}", det.battery);
-    for n in &det.notes {
-        println!("  - {n}");
+    for line in crate::ops::detection_lines(det) {
+        println!("{line}");
     }
 }

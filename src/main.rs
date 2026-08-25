@@ -1,12 +1,4 @@
 mod cli;
-mod detect;
-mod dumper;
-mod fds;
-mod gamedb;
-mod mappers;
-mod nes;
-mod protocol;
-mod serial;
 
 fn main() {
     println!("Famicom Dumper Client (Rust)");

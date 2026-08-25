@@ -690,25 +690,32 @@ impl Dumper {
 }
 
 pub fn connect(port: Option<&str>) -> Result<Dumper> {
+    connect_with_log(port, &mut |msg| println!("{msg}"))
+}
+
+pub fn connect_with_log(
+    port: Option<&str>,
+    log: &mut dyn FnMut(String),
+) -> Result<Dumper> {
     let mut dumper = Dumper::open(port).context("failed to open dumper")?;
-    print!("Dumper initialization... ");
+    log("Dumper initialization...".into());
     let ok = dumper.init()?;
     if !ok {
         bail!("Can't init dumper");
     }
-    println!("OK");
+    log("Dumper initialization OK".into());
     if let Some(hw) = &dumper.hardware_version {
-        println!("Dumper hardware version: {hw}");
+        log(format!("Dumper hardware version: {hw}"));
     }
     if let Some(fw) = &dumper.firmware_version {
-        println!("Dumper firmware version: {fw}");
+        log(format!("Dumper firmware version: {fw}"));
     }
-    println!(
+    log(format!(
         "Protocol v{}, max read/write packet: {}/{}",
         dumper.protocol_version,
         dumper.max_read_packet_size(),
         dumper.max_write_packet_size()
-    );
+    ));
     if dumper.protocol_version >= 4 {
         dumper.set_coolboy_gpio_mode(false)?;
     }

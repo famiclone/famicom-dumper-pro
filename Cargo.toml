@@ -7,12 +7,23 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/ClusterM/famicom-dumper-client"
 readme = "README.md"
 
+[lib]
+name = "famicom_dumper"
+path = "src/lib.rs"
+
 [[bin]]
 name = "famicom-dumper"
 path = "src/main.rs"
+
+[[bin]]
+name = "famicom-dumper-gui"
+path = "src/bin/famicom-dumper-gui.rs"
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serialport = "4"
 thiserror = "2"
+eframe = { version = "0.31", default-features = true }
+egui = "0.31"
+rfd = "0.15"

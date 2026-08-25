@@ -192,6 +192,77 @@ pub fn lookup_signature(sig: u32) -> Option<GameInfo> {
         .cloned()
 }
 
+#[derive(Debug, Clone)]
+pub enum ProfileMatch {
+    /// Exactly one DB entry matches mapper/sizes/battery.
+    Exact(GameInfo),
+    /// Several titles share this hardware profile.
+    Ambiguous(Vec<GameInfo>),
+    None,
+}
+
+/// Match by mapper + PRG/CHR sizes + battery when CRC/signature is unknown.
+pub fn lookup_profile(
+    mapper: i32,
+    prg_size: usize,
+    chr_size: usize,
+    chr_ram_size: i32,
+    battery: bool,
+) -> ProfileMatch {
+    let hits: Vec<GameInfo> = games()
+        .iter()
+        .filter(|g| {
+            g.mapper == mapper
+                && g.prg_size == prg_size
+                && g.battery == battery
+                && chr_profile_matches(g, chr_size, chr_ram_size)
+        })
+        .cloned()
+        .collect();
+    match hits.len() {
+        0 => ProfileMatch::None,
+        1 => ProfileMatch::Exact(hits.into_iter().next().unwrap()),
+        _ => ProfileMatch::Ambiguous(hits),
+    }
+}
+
+fn chr_profile_matches(g: &GameInfo, chr_size: usize, chr_ram_size: i32) -> bool {
+    if g.chr_size == 0 {
+        chr_size == 0 && (g.chr_ram_size > 0) == (chr_ram_size > 0)
+    } else {
+        g.chr_size == chr_size && chr_size > 0
+    }
+}
+
+/// Sanitize a game title for use as a file name stem.
+pub fn sanitize_filename_stem(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut prev_sep = false;
+    for ch in name.chars() {
+        let ok = ch.is_ascii_alphanumeric() || ch == '-' || ch == '.' || ch == '(' || ch == ')';
+        if ok {
+            out.push(ch);
+            prev_sep = false;
+        } else if ch == ' ' || ch == '_' || ch == '/' || ch == '\\' {
+            if !prev_sep && !out.is_empty() {
+                out.push(' ');
+                prev_sep = true;
+            }
+        }
+        // drop other punctuation
+    }
+    let trimmed = out.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "output".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn display_title(g: &GameInfo) -> String {
+    format!("{} ({})", g.name, g.region)
+}
+
 /// Remember a signature for an already-known game name (runtime learning within process).
 /// For now we only report; persistent learning can write a local overrides file later.
 pub fn suggest_signature_line(name: &str, sig: u32, prg_crc: u32) -> String {

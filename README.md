@@ -9,7 +9,17 @@ Talks to the [Famicom Dumper/Programmer](https://github.com/ClusterM/famicom-dum
 ```bash
 cargo build --release
 ./target/release/famicom-dumper --help
+./target/release/famicom-dumper-gui   # cross-platform egui UI
 ```
+
+## GUI
+
+```bash
+cargo run --release --bin famicom-dumper-gui
+```
+
+Connect → **Check contacts** (CHR tile sheet + quality list) → Detect → Dump Auto.
+After dump, the same CHR/quality panel updates from the saved `.nes`.
 
 ## Usage (dumps)
 
@@ -86,6 +96,8 @@ built-in game DB can refine the result once PRG CRC fingerprints are filled in.
 | Built-in mappers (35, same set as C# `mappers/`) | Done |
 | `dump` → iNES / NES 2.0 / raw `.bin` | Done |
 | `detect` / `dump-auto` / `dump -m auto` | Done (heuristics + optional game DB) |
+| `famicom-dumper-gui` (egui) | Done (Connect / Check / Detect / Dump Auto + CHR preview) |
+| `check` (contacts + CHR QA) | Done |
 | `read-prg-ram` / `write-prg-ram` | Done |
 | `dump-fds` | Basic (raw sides) |
 | C# scripting (`--cs-file`) | Not ported (mappers are compiled in) |
