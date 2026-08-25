@@ -1,0 +1,18 @@
+[package]
+name = "famicom-dumper"
+version = "0.1.0"
+edition = "2021"
+description = "Rust client for ClusterM Famicom/NES Dumper/Programmer (macOS-first)"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/ClusterM/famicom-dumper-client"
+readme = "README.md"
+
+[[bin]]
+name = "famicom-dumper"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serialport = "4"
+thiserror = "2"

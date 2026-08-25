@@ -1,0 +1,9 @@
+/target/
+/_ref/
+**/*.rs.bk
+.DS_Store
+*.nes
+*.sav
+*.fds
+*.bin
+!src/**
